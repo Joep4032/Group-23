@@ -33,6 +33,11 @@ Tunes the theoretical model on one measured timing, then predicts the others.
 - `Prediction`: 14–21° bTDC at constant gross IMEP (fuel mass re-solved per SOI, as in the lab); the best timing is the highest efficiency within optional pressure limits.
 - `Validation`: other measured timings of the same group are compared with the predictions (CA50, peak pressure, fuel mass, efficiency).
 - `faPlotValidation`: calibration plot, prediction plots and tables.
+### Lab 1 data (HVO, 26/11) (ADDED 02/12)
+- Raw lab files go in `Data/raw/cbl23/` (not in git). `R/convert_cbl23_to_csv.Rmd` turns them into one CSV per run in `Data/cbl23_csv/` (not in git, about 18 MB each) and drops cycles with crank-angle glitches.
+- `R/Data_analysis_and_wrangling.Rmd` holds the exclusion settings (fuel-flow readings and runs) and writes `Data/cbl23_csv/cbl23_matlab_inputs.csv`. See `R/CBL_data_pipeline_guide.docx`.
+- `Data/cbl23_csv/cbl23_emissions.csv`: AREX 40 readings per run (CO in vol%, HC in ppm hexane, NOx in ppm, dry).
+- `RunExperimentAnalysis` reads these runs when `eo.RunSource = 'cbl23'` (default); air flow from the Coriolis fit (8.49 g/s at 1500 rpm). `Simple.m` analyses one selected run (`RunSOI`, `RunLoad`).
 ### Limitations and tips
 - Only the example data is analysed so far; its fuel flow (0.3 g/s), intake temperature (293 K) and pegging pressure (1 bar) are placeholders.
 - The "bsfc/bsCO2/bsNOx" in Simple.m use p–V work, so they are indicated values, not brake values.

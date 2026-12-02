@@ -113,9 +113,10 @@ for g = 1:nGroup
         targetIMEP = m.Sim.Work_J/Vd/1e5;
 
         pred = cell(numel(sweep), 1);
+        predCycles = cell(numel(sweep), 1);   % CHANGED 02/12: keep cycles for plots
         for s = 1:numel(sweep)
-            pred{s} = predictTiming(m, sweep(s), targetIMEP, fuel, Cyl, ...
-                species, Vd, eo);
+            [pred{s}, predCycles{s}] = predictTiming(m, sweep(s), targetIMEP, ...
+                fuel, Cyl, species, Vd, eo);
             pred{s}.CalibrationRunID = char(k.RunID);
             pred{s}.Fuel = char(k.Fuel);
             pred{s}.Engine = char(k.Engine);
@@ -183,6 +184,8 @@ for g = 1:nGroup
         mm.Prediction = pred;
         mm.MeasuredSOI = measuredSOI;
         mm.MeasuredRuns = members;
+        mm.PredictionSOI = sweep;            % CHANGED 02/12: predicted cycles
+        mm.PredictionCycles = predCycles;    % (measured vs model at every SOI)
         models{end+1} = mm; %#ok<AGROW>
     end
 end
@@ -341,7 +344,7 @@ m.CApeakModel = sim.Theta_degATDC(iMax);
 m.PressureRMSE_bar = rmse;
 end
 
-function p = predictTiming(m, soi, targetIMEP, fuel, Cyl, species, Vd, eo)
+function [p, sim] = predictTiming(m, soi, targetIMEP, fuel, Cyl, species, Vd, eo)
 o = m.Options;
 
 if strcmpi(eo.PredictionLoadMode, 'constantLoad')

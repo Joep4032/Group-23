@@ -1,16 +1,47 @@
 function fig = faPlotExperiment(results)
 %FAPLOTEXPERIMENT Tabbed window comparing measured runs.
 % ADDED 25/11 for the experimental-results analysis.
-%
-% Curves: one line per run. Trends: one line per group
-% (fuel | target load | engine), plotted against SOI.
+% CHANGED 02/12 (layout): one panel per load; colour family = load
+% (faLoadColours: blues, oranges, greens), shade = SOI (light = late,
+% dark = early); line style = fuel when more than one fuel is plotted.
+% Last panel of each row overlays all loads (the full sweep) in the same
+% colours, so loads and timings can be compared directly. Pressure is zoomed on the
+% combustion. SOI trends: one colour per load, now incl. ignition delay
+% and pressure indicators (ISCO2 dropped: for one fuel it is ISFC times a
+% constant).
 
 KPI = results.KPI;
 curves = results.Curves;
 nRun = numel(curves);
 
-runLabels = cellstr(KPI.RunID);
-runColors = lines(max(nRun, 1));
+% Panels: one per target load (all runs in one panel if no load given)
+loadOf = KPI.TargetIMEP_bar;
+loads = unique(loadOf(isfinite(loadOf)))';
+if isempty(loads)
+    loads = NaN;
+    loadOf(:) = NaN;
+end
+nLoad = numel(loads);
+panelOf = zeros(nRun, 1);
+for i = 1:nRun
+    if isnan(loads(1))
+        panelOf(i) = 1;
+    else
+        panelOf(i) = find(loads == loadOf(i), 1);
+    end
+end
+
+% Colour family by load, shade by SOI, line style by fuel
+soi = KPI.SOI_bTDC_deg;
+soiRange = [min(soi) max(soi)];
+if diff(soiRange) == 0
+    soiRange = soiRange + [-0.5 0.5];
+end
+colourOf = @(k) faLoadColours(panelOf(k), (soi(k) - soiRange(1))/diff(soiRange));
+
+fuels = unique(KPI.Fuel, 'stable');
+styles = {'-', '--', ':', '-.'};
+styleOf = @(f) styles{1 + mod(find(fuels == f, 1) - 1, numel(styles))};
 
 fig = figure( ...
     'Name', 'Experimental results', ...
@@ -20,132 +51,68 @@ fig = figure( ...
 
 tabs = uitabgroup(fig);
 
-%% Tab 1: mean filtered cylinder pressure
+%% Curve tabs: one panel per load
+plotCurves(tabs, 'Pressure', 1, ...
+    @(c) deal(c.CA, c.PressureFiltered_Pa/1e5), [-30 60], ...
+    'Crank angle [deg aTDC]', 'Pressure [bar]', 'Cylinder pressure');
 
-tab = uitab(tabs, 'Title', 'Pressure');
-ax = axes('Parent', tab);
-hold(ax, 'on');
+plotCurves(tabs, 'pV diagrams', 1, ...
+    @(c) deal(c.Volume_m3*1000, c.PressureFiltered_Pa/1e5), [], ...
+    'Volume [L]', 'Pressure [bar]', 'pV diagram (log-log)', true);
 
-for i = 1:nRun
-    c = curves(i);
-    plot(ax, c.CA, c.PressureFiltered_Pa/1e5, ...
-        'Color', runColors(i,:), 'LineWidth', 1.3);
-end
+plotCurves(tabs, 'Heat release', 2, ...
+    {@(c) deal(c.CA, c.aROHR_Jdeg), @(c) deal(c.CAwindow, c.Qnorm)}, ...
+    {[-20 60], [-20 80]}, 'Crank angle [deg aTDC]', ...
+    {'aROHR [J/deg]', 'Cumulative heat [-]'}, ...
+    {'Apparent rate of heat release', 'Normalised cumulative heat'});
 
-xlim(ax, [-60 100]);
-xlabel(ax, 'Crank angle [deg aTDC]');
-ylabel(ax, 'Pressure [bar absolute]');
-title(ax, 'Pegged, cycle-averaged, filtered pressure');
-grid(ax, 'on');
-legend(ax, runLabels, 'Location', 'best', 'Interpreter', 'none');
+plotCurves(tabs, 'Gamma and temperature', 2, ...
+    {@(c) deal(c.CA, c.Gamma), @(c) deal(c.CA, c.Temperature_K)}, ...
+    {[-180 180], [-180 180]}, 'Crank angle [deg aTDC]', ...
+    {'\gamma [-]', 'Temperature [K]'}, ...
+    {'Heat capacity ratio', 'Mean gas temperature'});
 
-%% Tab 2: pV diagrams (log-log)
-
-tab = uitab(tabs, 'Title', 'pV diagrams');
-ax = axes('Parent', tab);
-hold(ax, 'on');
-
-for i = 1:nRun
-    c = curves(i);
-    plot(ax, c.Volume_m3*1000, c.PressureFiltered_Pa/1e5, ...
-        'Color', runColors(i,:), 'LineWidth', 1.3);
-end
-
-set(ax, 'XScale', 'log', 'YScale', 'log');
-xlabel(ax, 'Volume [liter]');
-ylabel(ax, 'Pressure [bar absolute]');
-title(ax, 'Logarithmic pV diagrams');
-grid(ax, 'on');
-legend(ax, runLabels, 'Location', 'best', 'Interpreter', 'none');
-
-%% Tab 3: heat release
-
-tab = uitab(tabs, 'Title', 'Heat release');
-ax1 = subplot(2,1,1, 'Parent', tab);
-ax2 = subplot(2,1,2, 'Parent', tab);
-hold(ax1, 'on');
-hold(ax2, 'on');
-
-for i = 1:nRun
-    c = curves(i);
-    plot(ax1, c.CA, c.aROHR_Jdeg, 'Color', runColors(i,:), 'LineWidth', 1.3);
-    plot(ax2, c.CAwindow, c.Qnorm, 'Color', runColors(i,:), 'LineWidth', 1.3);
-end
-
-xlim(ax1, [-45 135]);
-xlabel(ax1, 'Crank angle [deg aTDC]');
-ylabel(ax1, 'aROHR [J/deg]');
-title(ax1, 'Apparent rate of heat release (cycle-averaged, dynamic \gamma)');
-grid(ax1, 'on');
-legend(ax1, runLabels, 'Location', 'best', 'Interpreter', 'none');
-
-xlabel(ax2, 'Crank angle [deg aTDC]');
-ylabel(ax2, 'Normalised cumulative heat [-]');
-title(ax2, 'Normalised cumulative heat release');
-grid(ax2, 'on');
-
-%% Tab 4: gamma and temperature
-
-tab = uitab(tabs, 'Title', 'Gamma and temperature');
-ax1 = subplot(2,1,1, 'Parent', tab);
-ax2 = subplot(2,1,2, 'Parent', tab);
-hold(ax1, 'on');
-hold(ax2, 'on');
-
-for i = 1:nRun
-    c = curves(i);
-    plot(ax1, c.CA, c.Gamma, 'Color', runColors(i,:), 'LineWidth', 1.3);
-    plot(ax2, c.CA, c.Temperature_K, 'Color', runColors(i,:), 'LineWidth', 1.3);
-end
-
-xlim(ax1, [-180 180]);
-xlim(ax2, [-180 180]);
-xlabel(ax1, 'Crank angle [deg aTDC]');
-ylabel(ax1, '\gamma [-]');
-title(ax1, 'Dynamic heat capacity ratio (calcGamma)');
-grid(ax1, 'on');
-legend(ax1, runLabels, 'Location', 'best', 'Interpreter', 'none');
-
-xlabel(ax2, 'Crank angle [deg aTDC]');
-ylabel(ax2, 'Temperature [K]');
-title(ax2, 'Mean in-cylinder temperature (ideal gas, from IVC)');
-grid(ax2, 'on');
-
-%% Tab 5: KPI trends against SOI, one line per group
+%% SOI trends: one line per load (and fuel)
 
 tab = uitab(tabs, 'Title', 'SOI trends');
+tl = tiledlayout(tab, 2, 4, 'TileSpacing', 'compact', 'Padding', 'compact');
 
-groupKey = KPI.Fuel + " | " + compose("%.1f bar", KPI.TargetIMEP_bar) + ...
-    " | engine " + KPI.Engine;
-groups = unique(groupKey, 'stable');
-groupColors = lines(numel(groups));
+fields = {'CA50_deg', 'IgnitionDelay_ms', 'PeakPressure_bar', ...
+          'MaxPressureRise_bar_deg', 'IndicatedEfficiency_pct', ...
+          'ISFC_gkWh', 'ISNOx_gkWh', 'COV_IMEP_pct'};
+labels = {'CA50 [deg aTDC]', 'Ignition delay [ms]', 'Peak pressure [bar]', ...
+          'Max. pressure rise [bar/deg]', 'Indicated efficiency [%]', ...
+          'ISFC [g/kWh]', 'ISNO_x [g/kWh]', 'COV of IMEP [%]'};
 
-fields = {'CA50_deg', 'IndicatedEfficiency_pct', 'ISFC_gkWh', ...
-          'ISCO2_gkWh', 'ISNOx_gkWh', 'COV_IMEP_pct'};
-labels = {'CA50 [deg aTDC]', 'Indicated efficiency [%]', ...
-          'ISFC [g/kWh]', 'ISCO_2 [g/kWh]', 'ISNO_x [g/kWh]', ...
-          'COV of net IMEP [%]'};
-
+handles = gobjects(0);
+names = {};
 for iPlot = 1:numel(fields)
-    ax = subplot(2,3,iPlot, 'Parent', tab);
+    ax = nexttile(tl);
     hold(ax, 'on');
-
-    for g = 1:numel(groups)
-        rows = sortrows(KPI(groupKey == groups(g), :), 'SOI_bTDC_deg');
-        plot(ax, rows.SOI_bTDC_deg, rows.(fields{iPlot}), '-o', ...
-            'Color', groupColors(g,:), 'LineWidth', 1.3);
+    for g = 1:nLoad
+        for f = 1:numel(fuels)
+            rows = KPI(panelOf == g & KPI.Fuel == fuels(f), :);
+            if isempty(rows), continue, end
+            rows = sortrows(rows, 'SOI_bTDC_deg');
+            h = plot(ax, rows.SOI_bTDC_deg, rows.(fields{iPlot}), ...
+                [styles{1 + mod(f-1, numel(styles))} 'o'], ...
+                'Color', faLoadColours(g), 'MarkerFaceColor', faLoadColours(g), ...
+                'MarkerSize', 4, 'LineWidth', 1.4);
+            if iPlot == 1
+                handles(end+1) = h; %#ok<AGROW>
+                names{end+1} = groupName(loads(g), fuels(f), numel(fuels)); %#ok<AGROW>
+            end
+        end
     end
-
     xlabel(ax, 'SOI [deg bTDC]');
     ylabel(ax, labels{iPlot});
     grid(ax, 'on');
-
-    if iPlot == 1
-        legend(ax, cellstr(groups), 'Location', 'best', 'Interpreter', 'none');
-    end
+    box(ax, 'on');
 end
+lg = legend(handles, names, 'Interpreter', 'none', 'Orientation', 'horizontal');
+lg.Layout.Tile = 'north';
 
-%% Tab 6: KPI table
+%% KPI table
 
 tab = uitab(tabs, 'Title', 'KPI table');
 
@@ -172,6 +139,91 @@ uicontrol( ...
     'BackgroundColor', 'w', ...
     'HorizontalAlignment', 'left', ...
     'String', ['IS = indicated specific (pV work); BS = brake specific ', ...
-    '(needs BrakePower_kW). NaN = input missing in ExperimentRuns.csv. ', ...
+    '(needs brake power). NaN = input missing or excluded. ', ...
     'CO2 = combustion CO2 (carbon balance), not lifecycle CO2.']);
+
+%% Nested helper: one panel per load, colour = SOI
+    function plotCurves(tabGroup, tabTitle, nRows, getXY, xLimits, ...
+            xLabel, yLabels, rowTitles, logScale)
+        if nargin < 9, logScale = false; end
+        if ~iscell(getXY), getXY = {getXY}; end
+        if ~iscell(xLimits), xLimits = {xLimits}; end
+        if ~iscell(yLabels), yLabels = {yLabels}; end
+        if ~iscell(rowTitles), rowTitles = {rowTitles}; end
+
+        t = uitab(tabGroup, 'Title', tabTitle);
+        nPanel = nLoad + (nLoad > 1);   % extra overlay panel if > 1 load
+        layout = tiledlayout(t, nRows, nPanel, 'TileSpacing', 'compact', ...
+            'Padding', 'compact');
+        axList = gobjects(nRows, nPanel);
+        for r = 1:nRows
+            for p = 1:nPanel
+                a = nexttile(layout);
+                hold(a, 'on');
+                isOverlay = p > nLoad;
+                if isOverlay
+                    ks = 1:nRun;
+                else
+                    ks = find(panelOf == p)';
+                end
+                [~, order] = sort(soi(ks));
+                ks = ks(order);
+                hRun = gobjects(numel(ks), 1);
+                for q = 1:numel(ks)
+                    k = ks(q);
+                    [x, y] = getXY{r}(curves(k));
+                    hRun(q) = plot(a, x, y, styleOf(KPI.Fuel(k)), ...
+                        'Color', colourOf(k), 'LineWidth', 1.4);
+                end
+                % Top row: SOI legend per load, load legend on the overlay
+                if r == 1 && isOverlay
+                    hL = gobjects(nLoad, 1);
+                    for g = 1:nLoad
+                        hL(g) = plot(a, NaN, NaN, '-', 'LineWidth', 2.5, ...
+                            'Color', faLoadColours(g));
+                    end
+                    legend(a, hL, arrayfun(@(L) sprintf('%.1f bar', L), ...
+                        loads, 'UniformOutput', false), ...
+                        'Location', 'northeast', 'FontSize', 7);
+                elseif r == 1 && ~isempty(ks)
+                    if numel(fuels) > 1
+                        names = arrayfun(@(k) sprintf('%s, SOI %g', ...
+                            KPI.Fuel(k), soi(k)), ks, 'UniformOutput', false);
+                    else
+                        names = arrayfun(@(k) sprintf('SOI %g', soi(k)), ...
+                            ks, 'UniformOutput', false);
+                    end
+                    legend(a, hRun, names, 'Location', 'northeast', ...
+                        'FontSize', 7, 'NumColumns', 2);
+                end
+                if ~isempty(xLimits{r}), xlim(a, xLimits{r}); end
+                if logScale, set(a, 'XScale', 'log', 'YScale', 'log'); end
+                grid(a, 'on');
+                box(a, 'on');
+                xlabel(a, xLabel);
+                if p == 1, ylabel(a, yLabels{r}); end
+                if isOverlay
+                    title(a, sprintf('%s, all loads', rowTitles{r}));
+                elseif isnan(loads(p))
+                    title(a, rowTitles{r});
+                else
+                    title(a, sprintf('%s, %.1f bar', rowTitles{r}, loads(p)));
+                end
+                axList(r, p) = a;
+            end
+            linkaxes(axList(r, :), 'y');
+        end
+    end
+end
+
+%% Local functions
+
+function s = groupName(load, fuel, nFuels)
+if isnan(load)
+    s = char(fuel);
+elseif nFuels > 1
+    s = sprintf('%s, %.1f bar', fuel, load);
+else
+    s = sprintf('%.1f bar', load);
+end
 end

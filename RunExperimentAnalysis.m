@@ -39,7 +39,7 @@ eo = struct();
 eo.CrankAngleColumn = 1;          % column with crank angle [deg]
 eo.PressureColumn = 2;            % column with cylinder pressure
 eo.PressureUnit_Pa = 1e5;         % 1e5 if the file is in bar
-eo.CycleStart_deg = -360;         % first crank angle of a cycle
+eo.CycleStart_deg = -359.8;       % first crank angle of a cycle (CHANGED 02/12: lab data starts at -359.8)
 
 % Engine events and defaults for missing inputs
 eo.CaIVC_deg = -135;              % inlet valve closing (as Simple.m)
@@ -53,13 +53,13 @@ eo.CombustionWindow_deg = [-20 80];
 eo.SOCThreshold = 0.05;           % SOC = aROHR rises above 5% of its peak
 
 % Exhaust analyser and molar masses [kg/mol]
-eo.AnalyzerDryBasis = false;      % true if the analyser reports dry values
+eo.AnalyzerDryBasis = true;       % CHANGED 02/12: AREX 40 removes the water before measuring (dry values)
 eo.AirO2MoleFraction = 0.2095;
 eo.M_air = 28.965e-3;
 eo.M_CO2 = 44.009e-3;
 eo.M_NOx = 46.0055e-3;            % NOx reported as NO2 (usual convention)
 eo.M_CO = 28.010e-3;
-eo.M_HC = 13.88e-3;               % HC as C1 equivalent (CH1.85); check analyser
+eo.M_HC = 86.18e-3;               % CHANGED 02/12: AREX 40 reports HC as hexane (C6H14)
 
 % Model validation and injection-timing prediction (faValidateModel)
 eo.RunValidation = true;
@@ -74,12 +74,29 @@ eo.ValidationWindow_deg = [-60 120];  % pressure RMSE window
 eo.MaxPeakPressure_bar = Inf;         % set if the lab gives a limit
 eo.MaxPressureRise_bar_deg = Inf;     % set for a noise/pressure-rise limit
 
+% ADDED 02/12: run source. 'cbl23' reads the lab runs prepared by Ahaan's
+% R notebooks (Data/cbl23_csv/cbl23_matlab_inputs.csv, whose exclusion
+% settings are set in R/Data_analysis_and_wrangling.Rmd) plus the AREX
+% emissions (Data/cbl23_csv/cbl23_emissions.csv). 'runList' uses the
+% original Data/ExperimentRuns.csv (e.g. for the Canvas example data).
+eo.RunSource = 'cbl23';               % 'cbl23' or 'runList'
+eo.Cbl23Folder = fullfile(experimentRoot, 'Data', 'cbl23_csv');
+% Air flow: the engine's air-flow sensor is faulty, so the Coriolis
+% calibration of the course is used (2nd-order fit in RPM, g/s;
+% Corioli_calibration_data_final.xlsx): 8.49 g/s at 1500 rpm.
+eo.AirFlowFit_gs = [-1.6631e-06 0.0099246 -2.659];
+
 eo.RunListFile = fullfile(experimentRoot, 'Data', 'ExperimentRuns.csv');
 eo.MakePlots = true;
 eo.ExportResults = true;
 
 %% Read the run list and the fuel data
-runs = faReadRunList(eo.RunListFile);
+switch eo.RunSource          % CHANGED 02/12: choose where the runs come from
+    case 'cbl23'
+        runs = faRunsFromCbl23(eo.Cbl23Folder, eo.AirFlowFit_gs);
+    otherwise
+        runs = faReadRunList(eo.RunListFile);
+end
 expFuels = faFuels();
 expFuelNames = {expFuels.Name};
 

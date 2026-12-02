@@ -1,0 +1,114 @@
+---
+title: "CBL_data_understanding"
+author: "Ahaan - 2105284"
+date: "2026-11-30"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+library(ggplot2)
+library(tidyr)
+library(tidyverse)
+
+all_variable_csv = read_csv("../Data/cbl23_csv/cbl23_all_variables.csv")  # CHANGED 02/12: notebook is in R/
+```
+
+## Setup: values to exclude
+
+Change the settings below and rerun this chunk. It applies the exclusions to the data (`analysis_data`) and rewrites `cbl23_matlab_inputs.csv`, the file `Simple.m` reads its measured intake conditions and fuel flow from. Rerun `Simple.m` afterwards.
+
+```{r exclusions}
+# --- Fuel flow readings -------------------------------------------------
+fuel_min_gps       <- 0       # readings at or below this are excluded (meter sticks at about -0.021 g/s)
+fuel_max_gps       <- Inf     # readings above this are excluded
+exclude_fuel_loads <- c(1.5)  # loads [bar] whose fuel flow is not used at all
+
+# --- Whole runs (left out of the analysis AND of Simple.m) --------------
+exclude_runs <- c()           # e.g. c("HVO_SOI16_1.5bar", "HVO_SOI20_1.5bar")
+
+# --- Apply the exclusions -----------------------------------------------
+analysis_data <- all_variable_csv |>
+  mutate(
+    run_id = sprintf("%s_SOI%02d_%.1fbar", fuel, SOI_bTDC_deg, load_bar),
+    fuel_flow_used = fuel_massflow_gps > fuel_min_gps &
+                     fuel_massflow_gps <= fuel_max_gps &
+                     !(load_bar %in% exclude_fuel_loads)
+  ) |>
+  filter(!(run_id %in% exclude_runs))
+
+# --- Measured inputs for Simple.m (one row per run) ---------------------
+matlab_inputs <- analysis_data |>
+  group_by(run_id, fuel, SOI_bTDC_deg, load_bar) |>
+  summarise(
+    intake_pressure_bar    = mean(intake_pressure_bar),
+    intake_temperature_K   = mean(intake_temperature_C) + 273.15,
+    fuel_readings_used     = sum(fuel_flow_used),
+    fuel_massflow_used_gps = if (any(fuel_flow_used))
+                               mean(fuel_massflow_gps[fuel_flow_used])
+                             else NA_real_,
+    .groups = "drop"
+  )
+
+# na = "NaN" so MATLAB reads excluded fuel flow as NaN (numbers, not text)
+write_csv(matlab_inputs,
+          "../Data/cbl23_csv/cbl23_matlab_inputs.csv",  # CHANGED 02/12
+          na = "NaN")
+
+# What is excluded
+analysis_data |>
+  group_by(load_bar) |>
+  summarise(runs = n_distinct(run_id),
+            fuel_readings = n(),
+            fuel_readings_used = sum(fuel_flow_used))
+```
+
+
+```{r cars}
+fuel_flow = all_variable_csv |>
+  filter(fuel_flow_positive == "FALSE")
+
+head(fuel_flow)
+mean(fuel_flow$fuel_massflow_gps)
+
+
+ggplot(data = fuel_flow,
+       aes(x = sample, y = fuel_massflow_gps,
+           colour = factor(SOI_bTDC_deg))) + #scatter plot
+  geom_point(alpha = 0.6) +
+  facet_wrap(~ load_bar, labeller = label_both) +
+  labs(x = "Reading number within run",
+       y = "Fuel mass flow [g/s]",
+       colour = "SOI [deg bTDC]",
+       title = "Fuel flow readings that are zero or negative") +
+  theme_minimal()
+
+
+ggplot(data = fuel_flow, aes(x = fuel_massflow_gps)) + ##histogram
+  geom_histogram(binwidth = 0.0005, fill = "steelblue", colour = "white") +
+  labs(x = "Fuel mass flow [g/s]",
+       y = "Number of readings",
+       title = "Distribution of non-positive fuel flow readings") +
+  theme_minimal()
+
+
+```
+```{r}
+ggplot(all_variable_csv,
+       aes(x = sample, y = fuel_massflow_gps, colour = fuel_flow_positive)) +
+  geom_point(size = 0.8, alpha = 0.6) +
+  facet_grid(load_bar ~ SOI_bTDC_deg, labeller = label_both) +
+  scale_colour_manual(values = c(`TRUE` = "grey30", `FALSE` = "red")) +
+  labs(x = "Reading number", y = "Fuel mass flow [g/s]",
+       colour = "Fuel flow > 0") +
+  theme_minimal()
+
+ggplot(all_variable_csv,
+       aes(x = fuel_massflow_gps, fill = fuel_flow_positive)) +
+  geom_histogram(binwidth = 0.01, colour = "white") +
+  facet_wrap(~ load_bar, ncol = 1, labeller = label_both) +
+  scale_fill_manual(values = c(`TRUE` = "steelblue", `FALSE` = "red")) +
+  labs(x = "Fuel mass flow [g/s]", y = "Number of readings",
+       fill = "Fuel flow > 0") +
+  theme_minimal()
+
+```

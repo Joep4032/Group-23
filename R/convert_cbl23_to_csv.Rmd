@@ -1,0 +1,319 @@
+---
+title: "CBL Sustainable Fuels (Group 23): convert engine test data to CSV for Simple.m"
+author: "Ahaan - 2105284"
+output: html_document
+---
+
+This notebook converts the raw engine test files in `cbl23 data/cbl23` into CSV files that `Simple.m` can read directly. Run the chunks from top to bottom (green arrow on each chunk, or *Run All* with Ctrl+Alt+R). No knitting needed, and only base R is used.
+
+**What `Simple.m` needs** (lines 49–57):
+
+- column 1 = crank angle [deg], column 2 = cylinder pressure [bar] (column 3 is read but not used)
+- 0.2° resolution, so exactly 3600 rows per cycle, and a whole number of cycles
+- every cycle on the *same* crank-angle grid (`processMeasuredPressure.m` stops with an error otherwise)
+
+**What this notebook does** for every `*_fdaq.txt` file:
+
+1. reads crank angle, pressure and the third channel (injection signal??)
+2. splits the data into cycles wherever the crank angle wraps changezcfgv
+3. keeps only cycles with exactly 3600 points on the standard grid (−359.8 … 360.0° in 0.2° steps), so cycles damaged by crank-angle encoder glitches are dropped
+4. writes `<output_dir>/HVO_SOI<xx>_<load>bar.csv`
+
+It also writes `cbl23_test_overview.csv` with one row per test: SOI, load, cycles kept/dropped, the `CaSOI` value for `Simple.m` and the mean of each slow-data (sdaq) channel.
+
+## 1. Paths
+
+Put this file in the `CBL sustainable fuels` folder. RStudio runs notebook chunks from the folder the `.Rmd` is in, so the paths below are found automatically. If not, uncomment the `base_dir` line and set it by hand.
+
+```{r paths}
+#base directory was done by claude)
+base_dir <- Sys.getenv("CBL_BASE_DIR", unset = "")
+if (base_dir == "") base_dir <- normalizePath(file.path(getwd(), ".."))  # CHANGED 02/12: notebook is in R/, base = repository root
+
+input_dir  <- file.path(base_dir, "Data", "raw", "cbl23")   # CHANGED 02/12: raw lab files (not in git)
+output_dir <- file.path(base_dir, "Data", "cbl23_csv")        # CHANGED 02/12
+
+if (!dir.exists(input_dir)) {
+  stop("Input folder not found: ", input_dir,
+       "\nSet base_dir by hand in this chunk.")
+}
+dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
+
+input_dir
+output_dir
+```
+
+## 2. Settings (done by claude because i dont know this)
+
+The meaning of the slow-data (sdaq) columns is not documented in the files, so check them against the lab run sheet. Best guesses from the numbers:
+
+```{r settings}
+ca_step     <- 0.2                                          #crank-angle resolution [deg]
+n_per_cycle <- round(720 / ca_step)                         #3600 points per cycle
+ref_grid    <- round(seq(-359.8, 360.0, by = ca_step), 1)   #grid used in the data
+grid_tol    <- 1e-6                                         #tolerance for grid comparison [deg]
+
+stopifnot(length(ref_grid) == n_per_cycle)
+
+sdaq_names <- c("fuel_massflow_gps", "intake_temperature_C",
+                "exhaust_temperature_C", "intake_pressure_bar",
+                "airflow_gps")
+```
+
+## 3. Helper functions
+
+```{r helpers}
+#Need helper functions (realised at 1 am :))
+read_numeric_matrix <- function(path, ncol) {
+  values <- scan(path, what = double(), quiet = TRUE)
+  if (length(values) %% ncol != 0) {
+    stop("Number of values in ", basename(path),
+         " is not a multiple of ", ncol)
+  }
+  matrix(values, ncol = ncol, byrow = TRUE)
+}
+
+find_good_cycles <- function(ca) {
+  starts <- c(1L, which(diff(ca) < 0) + 1L)
+  ends   <- c(starts[-1] - 1L, length(ca)) # splits rows into cycles
+  good   <- logical(length(starts))
+  for (k in seq_along(starts)) {
+    seg <- ca[starts[k]:ends[k]]
+    good[k] <- length(seg) == n_per_cycle &&
+               max(abs(seg - ref_grid)) < grid_tol # and return the start row of every cycle that matches the reference grid
+  }
+  list(starts = starts[good], n_segments = length(starts))
+}
+
+parse_name <- function(fname) {
+  m <- regmatches(fname, regexec(
+    "^(\\d{8})_(\\d{7})_(Test\\d+)_[^_]+_([A-Za-z]+)(\\d+)bTDC([0-9.]+)bar_fdaq\\.txt$", #parsing everything
+    fname))[[1]]
+  if (length(m) == 0) stop("Unexpected file name: ", fname)
+  list(date = m[2], run_index = as.integer(m[3]), test_label = m[4],
+       fuel = m[5], soi_btdc = as.numeric(m[6]), load_bar = as.numeric(m[7]))
+}
+
+# Use data.table::fwrite if installed (much faster), otherwise base R (optimised by claude)
+write_csv_fast <- function(df, path) {
+  if (requireNamespace("data.table", quietly = TRUE)) {
+    data.table::fwrite(df, path)
+  } else {
+    write.csv(df, path, row.names = FALSE)
+  }
+}
+```
+
+## 4. Find the raw files
+
+```{r find-files}
+fdaq_files <- list.files(input_dir, pattern = "_fdaq\\.txt$")
+if (length(fdaq_files) == 0) stop("No *_fdaq.txt files in ", input_dir)
+
+info_list  <- lapply(fdaq_files, parse_name)
+run_order  <- order(sapply(info_list, `[[`, "run_index"))
+fdaq_files <- fdaq_files[run_order]
+info_list  <- info_list[run_order]
+
+length(fdaq_files)
+```
+
+## 5. Convert every test (implementation was refined by claude)
+
+```{r convert}
+overview <- vector("list", length(fdaq_files))
+
+for (i in seq_along(fdaq_files)) {
+  fname <- fdaq_files[i]
+  info  <- info_list[[i]]
+
+  # --- fast data: crank angle, pressure, injection signal -------------
+  fast <- read_numeric_matrix(file.path(input_dir, fname), ncol = 3)
+  ca   <- fast[, 1]
+
+  cyc    <- find_good_cycles(ca)
+  n_kept <- length(cyc$starts)
+  rows   <- as.vector(outer(0:(n_per_cycle - 1), cyc$starts, "+"))
+
+  out <- data.frame(
+    CA_deg                = round(fast[rows, 1], 1),
+    cylinder_pressure_bar = fast[rows, 2],
+    injector_current_A    = fast[rows, 3]
+  )
+
+  # Checks that mirror the assertions in Simple.m / processMeasuredPressure.m
+  stopifnot(nrow(out) %% n_per_cycle == 0,
+            all(is.finite(out$cylinder_pressure_bar)))
+
+  out_name <- sprintf("%s_SOI%02d_%sbar.csv", info$fuel,
+                      as.integer(info$soi_btdc),
+                      format(info$load_bar, nsmall = 1))
+  write_csv_fast(out, file.path(output_dir, out_name))
+
+  # --- slow data: one row per cycle, 5 channels -----------------------
+  sdaq_file <- sub("_fdaq\\.txt$", "_sdaq.txt", fname)
+  sdaq_mean <- setNames(rep(NA_real_, 5), paste0(sdaq_names, "_mean"))
+  if (file.exists(file.path(input_dir, sdaq_file))) {
+    slow <- read_numeric_matrix(file.path(input_dir, sdaq_file), ncol = 5)
+    sdaq_mean[] <- colMeans(slow)
+  }
+
+  overview[[i]] <- data.frame(
+    csv_file         = out_name,
+    raw_file         = fname,
+    run_index        = info$run_index,
+    test_label       = info$test_label,   # "Test10" appears twice
+    fuel             = info$fuel,
+    SOI_bTDC_deg     = info$soi_btdc,
+    CaSOI_for_Simple = -info$soi_btdc,     # Simple.m uses negative = before TDC
+    load_bar         = info$load_bar,
+    raw_rows         = length(ca),
+    cycles_found     = cyc$n_segments,
+    cycles_kept      = n_kept,
+    cycles_dropped   = cyc$n_segments - n_kept,
+    t(sdaq_mean),
+    check.names      = FALSE
+  )
+
+  cat(sprintf("[%2d/%d] %-28s kept %3d of %3d cycles\n",
+              i, length(fdaq_files), out_name, n_kept, cyc$n_segments))
+}
+```
+
+## 6. Overview file
+
+```{r overview}
+overview <- do.call(rbind, overview)
+write.csv(overview, file.path(output_dir, "cbl23_test_overview.csv"),
+          row.names = FALSE)
+
+overview[, c("csv_file", "SOI_bTDC_deg", "load_bar",
+             "cycles_kept", "cycles_dropped", "CaSOI_for_Simple")]
+```
+
+## 7. Using the CSVs in `Simple.m`
+
+Point line 50 of `Simple.m` to one of the files, for example:
+
+```
+FullName = fullfile('Data','cbl23_csv','HVO_SOI14_1.5bar.csv');
+```
+
+and set `CaSOI` to the value in the `CaSOI_for_Simple` column for that run.
+
+## 8. One CSV with all variables (for the analysis notebook)
+
+This chunk combines everything into `cbl23_all_variables.csv`, a single table for analysis in R (ggplot2/tidyverse). It reads the files written by chunks 5–6, so chunks 1–4 have to be run first, but chunk 5 does not have to be run again.
+
+**One row = one slow-data reading** (200 per run, 24 runs, so about 4800 rows).
+
+| column | meaning |
+|---|---|
+| `run_index`, `test_label`, `fuel`, `SOI_bTDC_deg`, `load_bar` | which run the row belongs to |
+| `sample` | reading number within the run (1–200) |
+| `fuel_massflow_gps` | fuel mass flow [g/s] |
+| `intake_temperature_C` | intake temperature [°C] |
+| `exhaust_temperature_C` | exhaust temperature [°C] |
+| `intake_pressure_bar` | intake pressure [bar] |
+| `airflow_gps` | air flow [g/s]: the sensor is broken on our engine (always 12.5), use the calibration curve from the course instead |
+| `fuel_flow_positive` | `FALSE` where the fuel flow is zero or negative (impossible, so not a real measurement) |
+| `cycles_kept` | number of pressure cycles kept for this run |
+| `imep_gross_bar` | mean gross IMEP of the run [bar] (−180° to 180°) |
+| `imep_gross_cov_pct` | cycle-to-cycle variation of gross IMEP [%] |
+| `p_max_bar` | mean peak cylinder pressure [bar] |
+| `CA_pmax_deg` | median crank angle of peak pressure [deg] |
+| `inj_start_CA_deg` | measured start of injection from the injector current [deg] |
+| `inj_duration_deg` | measured injection duration from the injector current [deg] |
+
+The last 7 columns are **one value per run**, repeated on every row of that run, because the pressure cycles cannot be matched one-to-one to the slow-data readings. The pressure is pegged to the run's measured intake pressure at −180° (same method as `processMeasuredPressure.m`). These are quick checks: the full combustion analysis stays in MATLAB.
+
+```{r all-variables}
+# Engine geometry (same values as Simple.m)
+bore    <- 0.104    # [m]
+stroke  <- 0.085    # [m]
+cr      <- 21.5     # compression ratio [-]
+con_rod <- 0.1365   # [m]
+
+V_disp <- pi * (bore / 2)^2 * stroke   # displacement volume [m^3]
+
+cyl_volume <- function(ca_deg) {
+  r  <- stroke / 2
+  Vc <- V_disp / (cr - 1)
+  Vc + pi * bore^2 / 4 *
+    (r + con_rod - (r * cos(ca_deg * pi / 180) +
+                    sqrt(con_rod^2 - (r * sin(ca_deg * pi / 180))^2)))
+}
+V_grid <- cyl_volume(ref_grid)
+
+# Run-level results from one converted CSV (pressure + injector current)
+fast_metrics <- function(csv_path, p_intake_bar) {
+  vals <- scan(csv_path, what = double(), sep = ",", skip = 1, quiet = TRUE)
+  m    <- matrix(vals, ncol = 3, byrow = TRUE)
+  p    <- matrix(m[, 2], nrow = n_per_cycle)   # one column per cycle
+  curr <- matrix(m[, 3], nrow = n_per_cycle)
+
+  # Peg every cycle to the measured intake pressure around -180 deg
+  peg <- abs(ref_grid + 180) <= 2
+  p   <- sweep(p, 2, colMeans(p[peg, , drop = FALSE]) - p_intake_bar)
+
+  # Gross IMEP: work from -180 to 180 deg (trapezoidal rule)
+  gross <- ref_grid >= -180 & ref_grid <= 180
+  pg    <- p[gross, , drop = FALSE]
+  dV    <- diff(V_grid[gross])
+  work  <- colSums((pg[-1, , drop = FALSE] + pg[-nrow(pg), , drop = FALSE]) / 2 * dV) * 1e5  # [J]
+  imep  <- work / V_disp / 1e5                                                              # [bar]
+
+  # Peak pressure and where it happens
+  p_max   <- apply(p, 2, max)
+  ca_pmax <- ref_grid[apply(p, 2, which.max)]
+
+  # Injection: mean injector current above half of its range
+  i_mean <- rowMeans(curr)
+  above  <- i_mean > min(i_mean) + 0.5 * (max(i_mean) - min(i_mean))
+
+  data.frame(
+    imep_gross_bar     = mean(imep),
+    imep_gross_cov_pct = 100 * sd(imep) / mean(imep),
+    p_max_bar          = mean(p_max),
+    CA_pmax_deg        = median(ca_pmax),
+    inj_start_CA_deg   = ref_grid[which(above)[1]],
+    inj_duration_deg   = sum(above) * ca_step
+  )
+}
+
+ov <- read.csv(file.path(output_dir, "cbl23_test_overview.csv"))
+
+all_rows <- vector("list", nrow(ov))
+
+for (j in seq_len(nrow(ov))) {
+  slow <- read_numeric_matrix(
+    file.path(input_dir, sub("_fdaq\\.txt$", "_sdaq.txt", ov$raw_file[j])),
+    ncol = 5)
+  colnames(slow) <- sdaq_names
+
+  fm <- fast_metrics(file.path(output_dir, ov$csv_file[j]),
+                     p_intake_bar = mean(slow[, "intake_pressure_bar"]))
+
+  all_rows[[j]] <- data.frame(
+    run_index          = ov$run_index[j],
+    test_label         = ov$test_label[j],
+    fuel               = ov$fuel[j],
+    SOI_bTDC_deg       = ov$SOI_bTDC_deg[j],
+    load_bar           = ov$load_bar[j],
+    sample             = seq_len(nrow(slow)),
+    slow,
+    fuel_flow_positive = slow[, "fuel_massflow_gps"] > 0,
+    cycles_kept        = ov$cycles_kept[j],
+    fm
+  )
+
+  cat(sprintf("[%2d/%d] %s\n", j, nrow(ov), ov$csv_file[j]))
+}
+
+all_variables <- do.call(rbind, all_rows)
+write.csv(all_variables, file.path(output_dir, "cbl23_all_variables.csv"),
+          row.names = FALSE)
+
+dim(all_variables)
+head(all_variables)
+```

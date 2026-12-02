@@ -22,6 +22,30 @@ g       = 1e-3;
 s       = 1;
 
 
+%% Measured run selection
+% Pressure CSVs come from convert_cbl23_to_csv.Rmd, measured inputs
+% (intake conditions, fuel flow) and exclusions from
+% Data_analysis_and_wrangling.Rmd. Rerun that notebook after changing
+% what is excluded.
+RunSOI  = 14;    % Start of injection [deg bTDC]: 14 ... 21
+RunLoad = 1.5;   % Load [bar gross IMEP]: 1.5, 3.0 or 4.5
+
+DataDir = fullfile('Data','cbl23_csv');
+RunName = sprintf('HVO_SOI%02d_%.1fbar', RunSOI, RunLoad);
+
+MeasuredInputs = readtable(fullfile(DataDir,'cbl23_matlab_inputs.csv'));
+iRun = find(strcmp(MeasuredInputs.run_id, RunName));
+assert(~isempty(iRun), ...
+    ['Run %s is not in cbl23_matlab_inputs.csv. It may be excluded ', ...
+     'in Data_analysis_and_wrangling.Rmd.'], RunName);
+Meas = MeasuredInputs(iRun,:);  % Measured values of the selected run
+
+fprintf('Selected run: %s\n', RunName);
+fprintf('Intake pressure %.3f bar, intake temperature %.1f K, fuel flow %.4f g/s (%d readings used)\n', ...
+    Meas.intake_pressure_bar, Meas.intake_temperature_K, ...
+    Meas.fuel_massflow_used_gps, Meas.fuel_readings_used);
+
+
 %% Load NASA maybe you need it at some point?
 % Global (for the Nasa database in case you wish to use it).
 global Runiv
@@ -43,11 +67,11 @@ CaIVO = -355;
 CaIVC = -135;
 CaEVO = 149;
 CaEVC = -344;
-CaSOI = -3.2 %isnt this supposed to be 4.2 (according to line 3)
+CaSOI = -RunSOI;   % Start of injection of the selected run (negative = before TDC)
 
 
 %% Load data (if txt file)
-FullName        = fullfile('Data','ExampleDataSet.txt');
+FullName        = fullfile(DataDir,[RunName '.csv']);
 dataIn          = table2array(readtable(FullName));
 [Nrows,Ncols]   = size(dataIn);                    % Determine size of array
 NdatapointsperCycle = 720/0.2;                     % Nrows is a multitude of NdatapointsperCycle
@@ -58,7 +82,7 @@ p               = reshape(dataIn(:,2),[],Ncycles)*bara;
 
 %% Pressure preprocessing: pegging, averaging and filtering
 
-ProcessedPressure = processMeasuredPressure(Ca, p, 1.00*bara);
+ProcessedPressure = processMeasuredPressure(Ca, p, Meas.intake_pressure_bar*bara); % Peg to measured intake pressure
 
 % Individually pegged cycles for the original plots and work calculations
 p = ProcessedPressure.PeggedPressure;
@@ -67,10 +91,11 @@ p = ProcessedPressure.PeggedPressure;
 pFiltered = ProcessedPressure.FilteredPressure;
 
 %% Plotting 
+pPlotMax = 80; % Upper pressure limit for plots [bar] (measured peaks reach ~70 bar)
 f1=figure(1);
 pp = plot(Ca,p/bara,'LineWidth',1);       
 xlabel('Ca [deg]');ylabel('p [bar]');      
-xlim([-360 360]);ylim([0.5 50]);                  
+xlim([-360 360]);ylim([0.5 pPlotMax]);                  
 iselect = 10;                                    % Plot cycle 10 again in the same plot to emphasize it. Just to show how to access individual cycles.
 line(Ca(:,iselect),p(:,iselect)/bara,'LineWidth',2,'Color','r');
 YLIM = ylim;
@@ -87,7 +112,7 @@ f2 = figure(2);
 subplot(2,1,1)
 plot(V/dm^3,pFiltered/bara);
 xlabel('V [dm^3]');ylabel('p [bar]');    
-xlim([0 0.8]);ylim([0.5 50]);                     
+xlim([0 0.8]);ylim([0.5 pPlotMax]);                     
 set(gca,'XTick',[0:0.1:0.8],'XGrid','on','YGrid','on');  
 title('Linear pV diagram')
 addIdealDieselCycle(gca, Cyl);
@@ -105,7 +130,7 @@ fprintf('Average work per cycle: %.2f J\n', totalWork / Ncycles);
 subplot(2,1,2)
 loglog(V/dm^3,pFiltered/bara);
 xlabel('V [dm^3]');ylabel('p [bar]'); 
-xlim([0.02 0.8]);ylim([0 50]);                    
+xlim([0.02 0.8]);ylim([0 pPlotMax]);                    
 set(gca,'XTick',[0.02 0.05 0.1 0.2 0.5 0.8],...
     'YTick',[0.5 1 2 5 10 20 50],'XGrid','on','YGrid','on');   
 title('Logarithmic pV diagram')
@@ -114,7 +139,7 @@ addIdealDieselCycle(gca, Cyl);
 
 %% Combustion Analysis (aROHR, CA10, CA50, CA90)
 
-T_IVC = 293.15; % [K] Intake temperature (we have to replace this with measured intake temperature)
+T_IVC = Meas.intake_temperature_K; % [K] Measured intake temperature of the selected run
 
 % Initializing empty vectors
 total_aROHR = zeros(NdatapointsperCycle, 1);
@@ -203,10 +228,15 @@ grid on
 % We need to change these to our own measurements
 %-------------------------------------------------
 RPM = 1500; % Rotations per minute [-]
-Q_LHV = 43 * MJ; % Lower Heating Value of fuel [J/kg] 
-mdot_fuel = 0.3e-3; % Fuel mass flow rate [kg/s]
-mdot_CO2 = 0.9e-3; % CO2 mass flow rate [kg/s] 
-mdot_NOx = 0.01e-3; % NOx mass flow rate [kg/s]
+Q_LHV = 44 * MJ; % Lower Heating Value of HVO [J/kg] (same value as faFuels.m)
+mdot_fuel = Meas.fuel_massflow_used_gps * g / s; % Measured fuel mass flow rate [kg/s] (NaN if excluded)
+mdot_CO2 = NaN; % CO2 mass flow rate [kg/s]: no emissions data in the measurement files
+mdot_NOx = NaN; % NOx mass flow rate [kg/s]: no emissions data in the measurement files
+
+if isnan(mdot_fuel)
+    warning(['Fuel flow of %s is excluded in Data_analysis_and_wrangling.Rmd: ', ...
+             'efficiency and bsfc are NaN.'], RunName);
+end
 %-------------------------------------------------
 
 %% KPI calculations
