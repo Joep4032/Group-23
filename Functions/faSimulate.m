@@ -105,6 +105,13 @@ p = zeros(n,1);
 U = zeros(n,1);
 gamma = zeros(n,1);
 work = zeros(n,1);
+wallHeatRate = zeros(n,1);   % [J/deg] for plots/diagnostics
+
+% Wall heat transfer constants
+Sp = 2 * Cyl.Stroke * o.RPM / 60;
+T_wall = 450;
+dt_step = o.Step_deg / (6 * o.RPM); 
+cumWallHeat = 0;
 
 T(1) = o.T_BDC_K;
 
@@ -120,6 +127,7 @@ for k = 2:n
 
     dV = V(k)-V(k-1);
     dQ = fuelEnergy*(xb(k)-xb(k-1));
+    Wall_area = 0.5 * pi * Cyl.Bore^2 + 4 * V(k) / Cyl.Bore;
 
     trialT = T(k-1);
     converged = false;
@@ -129,16 +137,23 @@ for k = 2:n
         state = faMixture(trialT, xb(k), model);
         trialP = state.nR_JK*trialT/V(k);
 
-        residual = state.U_J-U(k-1) ...
-            + 0.5*(p(k-1)+trialP)*dV-dQ;
+        h = 0.013 * (V(k)^-0.06) * (trialP^0.8) * (trialT^-0.4) * ((Sp + 1.4)^0.8);
+        Qdot_wall = h * Wall_area * (trialT - T_wall);
+        dQ_wall = Qdot_wall * dt_step;
+
+        residual = state.U_J - U(k-1) ...
+            + 0.5*(p(k-1) + trialP)*dV - (dQ - dQ_wall);
 
         if abs(residual) <= o.EnergyTolerance_J
             converged = true;
             break
         end
 
+        dh_dT = 0.4 * h / trialT;
+        dQdot_dT = Wall_area * (h + (trialT - T_wall) * dh_dT);
+
         derivative = state.Cv_JK ...
-            + 0.5*state.nR_JK/V(k)*dV;
+            + 0.5*state.nR_JK/V(k)*dV + dQdot_dT * dt_step;
 
         assert(isfinite(derivative) && derivative > 0, ...
             'Invalid energy-equation derivative; reduce Step_deg.');
@@ -161,6 +176,8 @@ for k = 2:n
     gamma(k) = state.Gamma;
 
     work(k) = work(k-1) + 0.5*(p(k-1)+p(k))*dV;
+    cumWallHeat = cumWallHeat + dQ_wall;
+    wallHeatRate(k) = Qdot_wall / (6 * o.RPM);
 end
 
 %% Combustion phasing and diagnostics
@@ -170,7 +187,7 @@ z50 = (-log(1-0.5*(-expm1(-o.WiebeA)))/o.WiebeA) ...
 
 CA50 = SOC + o.BurnDuration_deg*z50;
 
-energyResidual = U(end)-U(1)+work(end) ...
+energyResidual = U(end)-U(1)+work(end) + cumWallHeat ...
     - fuelEnergy*(xb(end)-xb(1));
 
 %% Results
@@ -204,4 +221,8 @@ c.IgnitionDelay_ms = delay_s*1000;
 
 c.EnergyBalanceError_pct = ...
     100*abs(energyResidual)/fuelEnergy;
+	
+c.WallHeatLoss_Jdeg = wallHeatRate;
+c.CumulativeWallHeatLoss_J = cumWallHeat;
+c.WallHeatLoss_pct = 100 * cumWallHeat / fuelEnergy;
 end

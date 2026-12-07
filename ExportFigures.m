@@ -9,8 +9,9 @@
 %% User path
 % TODO (generalise later): every user sets the path to their own Group-23
 % clone here. Leave the line of a colleague commented out, add your own.
-repoRoot = 'C:\Users\cs\OneDrive - TU Eindhoven\Uni\Year 2\Quartile 2\4CBLB10 - Sustainable Fuels - Plan A or B\Group-23';   % Csanad
-% repoRoot = '';   % <name>: path to your Group-23 folder
+
+%repoRoot = 'C:\Users\cs\OneDrive - TU Eindhoven\Uni\Year 2\Quartile 2\4CBLB10 - Sustainable Fuels - Plan A or B\Group-23';   % Csanad
+repoRoot = 'C:\DATA\Summary-notes\Year 2\Q2 summary\CBL Sustainable fuels A or B\MATLAB code\Example Data Set'; % Joep
 
 if ~isfolder(repoRoot)
     error('ExportFigures:path', ['repoRoot does not exist on this computer. ', ...

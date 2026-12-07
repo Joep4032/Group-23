@@ -106,6 +106,10 @@ for g = 1:nGroup
             cal.GrossEff_meas_pct = NaN;   % relative to apparent heat only
         end
         calRows{end+1} = cal; %#ok<AGROW>
+		
+		fprintf('[%s] Wall heat loss: %.1f J (%.1f %% of fuel energy)\n', ...
+		cal.CalibrationRunID, m.Sim.CumulativeWallHeatLoss_J, ...
+		100 * m.Sim.CumulativeWallHeatLoss_J / m.Sim.FuelEnergy_J);
 
         % Predictions over the timing sweep (+ every measured timing)
         measuredSOI = [KPI(members).SOI_bTDC_deg];
@@ -306,18 +310,19 @@ o.P_BDC_Pa = interp1(c.CA, c.PressureFiltered_Pa, -180);
 % Heat release = etaHR x fuel energy (via an effective LHV; the fuel mass,
 % and so the air/fuel ratio and CO2, stay the real ones)
 fuelHR = fuel;
-fuelHR.LHV_Jkg = fuel.LHV_Jkg*etaHR;
+% fuelHR.LHV_Jkg = fuel.LHV_Jkg*etaHR;  %Removed because heat release is added
 
 % Match the compression pressure just before combustion
-thetaRef = min(SOCmodel, CaSOI) - eo.CompressionMatchOffset_deg;
-pMeasRef = interp1(c.CA, c.PressureFiltered_Pa, thetaRef);
+% thetaRef = min(SOCmodel, CaSOI) - eo.CompressionMatchOffset_deg;   %Removed because heat release is added
+% pMeasRef = interp1(c.CA, c.PressureFiltered_Pa, thetaRef);   %Removed because heat release is added
 pBDC0 = o.P_BDC_Pa;
 
-for it = 1:4
-    sim = faSimulate(Cyl, fuelHR, soi, o, species);
-    pModelRef = interp1(sim.Theta_degATDC, sim.Pressure_Pa, thetaRef);
-    o.P_BDC_Pa = o.P_BDC_Pa*pMeasRef/pModelRef;
-end
+%Removed because heat release is added
+% for it = 1:4
+%    sim = faSimulate(Cyl, fuelHR, soi, o, species);
+%    pModelRef = interp1(sim.Theta_degATDC, sim.Pressure_Pa, thetaRef);
+%    o.P_BDC_Pa = o.P_BDC_Pa*pMeasRef/pModelRef;
+%end
 
 sim = faSimulate(Cyl, fuelHR, soi, o, species);
 
